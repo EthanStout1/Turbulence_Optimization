@@ -209,7 +209,7 @@ up.x.scatter_forward()
 # Turbulent inflow approximation fully developed
 def inflow(x):
     umax = (8.0 / 7.0) * vel_in
-    vel_in_turb = umax * (1.0 - (x[1] / 5.0)) ** (1 / 7)
+    vel_in_turb = umax * (1.0 - (np.abs(x[1] - 2.5) / 2.5)) ** (1 / 7)
     return np.stack((np.full(x.shape[1], vel_in_turb), np.zeros(x.shape[1])))
 
 
