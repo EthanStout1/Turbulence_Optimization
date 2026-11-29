@@ -298,7 +298,7 @@ def get_adjoint_BCs(mesh, W, V_sub, ID_In, ID_Wall_other, ID_Wall_bot, fdim, fd)
     u_wall.interpolate(noslip)
     bc_wall_other_adj = dirichletbc(u_wall, wall_dofs_other_v, W.sub(0))
     bc_wall_other_nu_adj = dirichletbc(
-        PETSc.ScalarType(nu_t_wall), wall_dofs_other_nu, W.sub(2)
+        PETSc.ScalarType(0.0), wall_dofs_other_nu, W.sub(2)
     )
     bc_wall_bot_adj = dirichletbc(u_wall, wall_dofs_bot_v, W.sub(0))
     bc_wall_bot_nu_adj = dirichletbc(
@@ -319,7 +319,7 @@ def get_adjoint_BCs(mesh, W, V_sub, ID_In, ID_Wall_other, ID_Wall_bot, fdim, fd)
 
 
 ################ Form Adjoint problem
-def form_adjoint_prob(L, up, du, vq, J):
+def form_adjoint_prob(L, up, du, vq, J, BCs_adj):
     # Define adjoint and derivatives
     dRdu_sym = derivative(L, up, du)  # Residual Jacobian
     dRdu_T_sym = adjoint(dRdu_sym)  # Swaps trial and test funcs
@@ -524,186 +524,14 @@ BCs_main = get_primal_BCs(
 )
 
 
-# nu_t_in = Constant(mesh, default_scalar_type(3 * nu_ref))  # Wrap as a constant
-#
-## Locate DOFs
-# in_dofs_v = locate_dofs_topological((W.sub(0), V_sub), fdim, fd.find(ID_In))
-# in_dofs_nu = locate_dofs_topological((W.sub(2)), fdim, fd.find(ID_In))
-#
-# out_dofs_p = locate_dofs_topological((W.sub(1)), fdim, fd.find(ID_Out))
-# out_dofs_nu = locate_dofs_topological((W.sub(2)), fdim, fd.find(ID_Out))
-#
-# wall_dofs_other_v = locate_dofs_topological(
-#    (W.sub(0), V_sub), fdim, fd.find(ID_Wall_other)
-# )
-# wall_dofs_other_nu = locate_dofs_topological((W.sub(2)), fdim, fd.find(ID_Wall_other))
-# wall_dofs_bot_v = locate_dofs_topological((W.sub(0), V_sub), fdim, fd.find(ID_Wall_bot))
-# wall_dofs_bot_nu = locate_dofs_topological((W.sub(2)), fdim, fd.find(ID_Wall_bot))
-#
-## Create BCs
-# u_in = Function(V_sub)
-# u_in.interpolate(inflow)
-# bc_inlet = dirichletbc(u_in, in_dofs_v, W.sub(0))
-# bc_inlet_nu = dirichletbc(nu_t_in, in_dofs_nu, W.sub(2))
-#
-#
-# u_wall = Function(V_sub)
-# u_wall.interpolate(noslip)
-# bc_wall_other = dirichletbc(u_wall, wall_dofs_other_v, W.sub(0))
-# bc_wall_other_nu = dirichletbc(
-#    PETSc.ScalarType(nu_t_wall), wall_dofs_other_nu, W.sub(2)
-# )
-# bc_wall_bot = dirichletbc(u_wall, wall_dofs_bot_v, W.sub(0))
-# bc_wall_bot_nu = dirichletbc(PETSc.ScalarType(nu_t_wall), wall_dofs_bot_nu, W.sub(2))
-#
-#
-## Collect BCs
-# BCs_main = [
-#    bc_inlet,
-#    bc_wall_other,
-#    bc_wall_bot,
-#    bc_inlet_nu,
-#    bc_wall_other_nu,
-#    bc_wall_bot_nu,
-# ]
-
-
-################ Weak Formulation Constants
+################ Useful Constatns
 iden = Identity(2)  # Identity Matrix
 nu = Constant(mesh, default_scalar_type(nu_ref))
 rho = Constant(mesh, default_scalar_type(rho_ref))
 dt = Constant(mesh, default_scalar_type(dt0))
 n = FacetNormal(mesh)
 
-
-################ SA Variables
-
-
-# SA parameter constants
-# cb1 = 0.1355
-# sigma = 2.0 / 3.0
-# cb2 = 0.622
-# kappa = 0.41
-# cw2 = 0.3
-# cw3 = 2.0
-# cv1 = 7.1
-# ct3 = 1.2
-# ct4 = 0.5
-# cw1 = (cb1 / (kappa * kappa)) + (1 + cb2) / sigma
-#
-## Turbulent eddy viscosity
-# X = nt / nu
-# fv1 = (X * X * X) / (X * X * X + cv1 * cv1 * cv1)
-# nu_turb = nt * fv1
-#
-## Vorticity magnitude
-# Wij = 0.5 * (grad(u) - grad(u).T)
-# Omega = abs(u[1].dx(0) - u[0].dx(1))
-#
-## Other relevant terms
-# ft2 = ct3 * exp(-ct4 * X * X)
-# fv2 = 1 - (X / (1 + X * fv1))
-# S_tilda = max_value(Omega + (nt / (kappa * kappa * d_ * d_)) * fv2, 0.3 * Omega)
-# S_safe = max_value(S_tilda, 1e-12)  # Prevent div by 0
-# r = min_value((nt / (S_safe * kappa * kappa * d_ * d_)), 10)
-# g = r + cw2 * ((r**6) - r)
-# fw = g * ((1 + cw3**6) / (g**6 + cw3**6)) ** (1 / 6)
-#
-#
-################# SA Term
-#
-# L_SA_0 = ((nt - nt_1) / dt) * z * dx
-# L_SA_1 = dot(u, grad(nt)) * z * dx  # Advection
-# L_SA_2 = -cb1 * (1 - ft2) * S_tilda * nt * z * dx  # Production
-# L_SA_3 = (
-#    (cw1 * fw - (cb1 / (kappa * kappa)) * ft2) * (nt / d_) * (nt / d_) * z * dx
-# )  # Destruction
-# L_SA_4 = (1 / sigma) * inner((nu + nt) * grad(nt), grad(z)) * dx
-# L_SA_5 = -(1 / sigma) * (cb2 * inner(grad(nt), grad(nt))) * z * dx
-#
-# L_SA = L_SA_1 + L_SA_2 + L_SA_3 + L_SA_4 + L_SA_5
-# L_SA_unst = L_SA + L_SA_0
-#
-#
-################# Weak/Variational Form of IC NS
-#
-# L_0 = inner(u - u_1, v) / dt * dx
-# L_1 = div(u) * q * dx  # Continuity eqn (scaled for symmetry)
-#
-# L_2 = (
-#    dot(dot(u, nabla_grad(u)), v) * dx
-#    + 1.0 / 2.0 * dot(div(u) * u, v) * dx
-#    - (1.0 / rho) * p * div(v) * dx
-# )  # 2 Convective Skew-Symmetric terms and Pressure Term
-#
-# L_3 = (
-#    (nu + nu_turb)
-#    * inner(nabla_grad(u) + nabla_grad(u).T - 2.0 / 3.0 * div(u) * iden, nabla_grad(v))
-#    * dx
-# )  # Diffusive Term
-#
-#
-################# SUPG Stabilization
-#
-## Stabilization parameters
-# h = CellDiameter(mesh)
-# mag_u = sqrt(inner(u, u) + 1e-12)
-# tau_mom_unst = (
-#    (2 / dt) * (2 / dt)
-#    + (2 * mag_u / h) * (2 * mag_u / h)
-#    + (4 * (nu + nu_turb) / (h * h)) * (4 * (nu + nu_turb) / (h * h))
-# ) ** (-1 / 2)
-# tau_mom_st = (
-#    (2 * mag_u / h) * (2 * mag_u / h)
-#    + (4 * (nu + nu_turb) / (h * h)) * (4 * (nu + nu_turb) / (h * h))
-# ) ** (-1 / 2)
-#
-# tau_c_st = 0.5 * h * mag_u
-# tau_c_unst = 0.5 * h * mag_u
-#
-# tau_sa_unst = (
-#    (2 / dt) * (2 / dt)
-#    + (2 * mag_u / h) * (2 * mag_u / h)
-#    + (4 * ((nu + nt) / sigma) / (h * h)) * (4 * ((nu + nt) / sigma) / (h * h))
-# ) ** (-1 / 2)
-# tau_sa_st = (
-#    (2 * mag_u / h) * (2 * mag_u / h)
-#    + (4 * ((nu + nt) / sigma) / (h * h)) * (4 * ((nu + nt) / sigma) / (h * h))
-# ) ** (-1 / 2)
-#
-## Momentum equation strong form residual and stabilization
-# R_mom_strong_st = div(
-#    outer(u, u)
-#    + (1.0 / rho) * p * iden
-#    - (nu + nu_turb) * (grad(u) + grad(u).T - (2.0 / 3.0) * div(u) * iden)
-# )
-#
-# R_mom_strong_unst = ((u - u_1) / dt) + R_mom_strong_st
-#
-# L_mom_supg_st = inner(R_mom_strong_st, dot(tau_mom_st * grad(v), u)) * dx
-# L_mom_supg_unst = inner(R_mom_strong_unst, dot(tau_mom_unst * grad(v), u)) * dx
-#
-# L_mom_grad_div_st = tau_c_st * div(u) * div(v) * dx
-# L_mom_grad_div_unst = tau_c_unst * div(u) * div(v) * dx
-#
-# L_mom_stab_st = L_mom_supg_st + L_mom_grad_div_st
-# L_mom_stab_unst = L_mom_supg_unst + L_mom_grad_div_unst
-#
-## nu_tilda equation strong form residual and stabilization
-# R_nt_strong_st = (
-#    dot(u, grad(nt))
-#    - cb1 * (1 - ft2) * S_tilda * nt
-#    + (cw1 * fw - (cb1 / (kappa * kappa)) * ft2) * (nt / d_) * (nt / d_)
-#    - (1 / sigma) * (div((nu + nt) * (grad(nt))) + (cb2 * inner(grad(nt), grad(nt))))
-# )
-#
-# R_nt_strong_unst = R_nt_strong_st + ((nt - nt_1) / dt)
-#
-# L_nt_stab_st = inner(R_nt_strong_st, dot(tau_sa_st * grad(z), u)) * dx
-# L_nt_stab_unst = inner(R_nt_strong_unst, dot(tau_sa_unst * grad(z), u)) * dx
-#
-# L = L_1 + L_2 + L_3 + L_mom_stab_st + L_SA + L_nt_stab_st  # Steady-state sim
-# L_unst = L_1 + L_2 + L_3 + L_0 + L_mom_stab_unst + L_SA_unst + L_nt_stab_unst
+# Form Residual
 L, L_unst = form_residual(mesh, up, vq, d_, u_1, nt_1, dx)
 
 
@@ -817,65 +645,13 @@ t_rot_cw = as_vector((n[1], -n[0]))
 t_flag = conditional(t_rot_cw[0] < 0, -1, 1)
 t = t_flag * t_rot_cw
 dutdn = dot(dot(grad(u), n), t)
-# tau_wall_bot = form(nu * rho * dutdn * dWall_bot)
-# tau_wall_eval_list_bot = mesh.comm.gather(assemble_scalar(tau_wall_bot), root=0)
 
 tau_wall_bot_ufl = nu * rho * dutdn * (dWall_bot + dWall_other)
-# tau_wall_bot_ufl = 0.5 * rho * inner(u, u) * dx
-
-# if rank == 0:
-#    tau_wall_eval = sum(tau_wall_eval_list_bot)
-#    print(tau_wall_eval)
-
-################ Compute coarse-space adjoint
-
-# Define adjoint and derivatives
-# dRdu_sym = derivative(L, up, du)  # Residual Jacobian
-# dRdu_T_sym = adjoint(dRdu_sym)  # Swaps trial and test funcs
-#
-# dJdu_sym = derivative(tau_wall_bot_ufl, up, vq)
-
-# Define adjoint BCs
-# u_in_adj = Function(V_sub)
-# u_in_adj.interpolate(noslip)
-# bc_inlet_adj = dirichletbc(u_in_adj, in_dofs_v, W.sub(0))
-# bc_inlet_nu_adj = dirichletbc(PETSc.ScalarType(0.0), in_dofs_nu, W.sub(2))
-#
-# bc_wall_other_adj = bc_wall_other
-# bc_wall_other_nu_adj = bc_wall_other_nu
-#
-# bc_wall_bot_adj = bc_wall_bot
-# bc_wall_bot_nu_adj = bc_wall_bot_nu
-#
-# BCs_adj = [
-#    bc_inlet_adj,
-#    bc_wall_other_adj,
-#    bc_wall_bot_adj,
-#    bc_inlet_nu_adj,
-#    bc_wall_other_nu_adj,
-#    bc_wall_bot_nu_adj,
-# ]
 
 BCs_adj = get_adjoint_BCs(mesh, W, V_sub, ID_In, ID_Wall_other, ID_Wall_bot, fdim, fd)
 
 # Form adjoint problem
-problem_adj = form_adjoint_prob(L, up, du, vq, tau_wall_bot_ufl)
-
-
-# Solve the adjoint problem
-# print("Solving adjoint problem")
-# problem_adj = LinearProblem(
-#    dRdu_T_sym,
-#    -dJdu_sym,
-#    bcs=BCs_adj,
-#    petsc_options={
-#        "ksp_type": "preonly",
-#        "pc_type": "lu",
-#        "pc_factor_mat_solver_type": "mumps",
-#    },
-#    petsc_options_prefix="Adjoint",
-# )
-
+problem_adj = form_adjoint_prob(L, up, du, vq, tau_wall_bot_ufl, BCs_adj)
 lmbda_ = problem_adj.solve()
 
 # Form fine space
@@ -899,7 +675,49 @@ lmbda_coarse_on_fine_.sub(1).interpolate(lmbda_.sub(1))
 lmbda_coarse_on_fine_.sub(2).interpolate(lmbda_.sub(2))
 up.x.scatter_forward()
 
+# Form fine space trial/test functions
+du_fine = TrialFunction(W_fine)  # For Jacobian
+up_fine = Function(W_fine)
+
+up_fine.sub(0).interpolate(up.sub(0))
+up_fine.sub(1).interpolate(up.sub(1))
+up_fine.sub(2).interpolate(up.sub(2))
+up_fine.x.scatter_forward()
+
+u_fine, p_fine, nt_fine = split(up_fine)
+vq_fine = TestFunction(W_fine)
+
+V_sub_fine, V_map_fine = W_fine.sub(0).collapse()
+D_sub_fine, D_map_fine = W_fine.sub(2).collapse()
+u_1_fine = Function(V_sub)
+nt_1_fine = Function(D_sub)
+
+# Form fine space distance function
+D_el_fine = element("Lagrange", mesh.basix_cell(), K + 1)  # Distance Element
+D_fine = functionspace(mesh, D_el_fine)
+
+d_fine = TrialFunction(D_fine)
+d_test_fine = TestFunction(D_fine)
+
+BCs_d_fine = get_dist_BCs(mesh, D_fine, ID_Wall_other, ID_Wall_bot, fdim, fd)
+d_fine_ = solve_dist(mesh, d, d_test, dx, BCs_d)
+
 # Form fine space residual
+L_fine_st, _ = form_residual(mesh, up_fine, vq_fine, d_fine_, u_1_fine, nt_1_fine, dx)
+
+# Solve fine space adjoint problem
+BCs_adj_fine = get_adjoint_BCs(
+    mesh, W_fine, V_sub_fine, ID_In, ID_Wall_other, ID_Wall_bot, fdim, fd
+)
+
+dutdn = dot(dot(grad(u_fine), n), t)
+tau_wall_bot_ufl_fine = nu * rho * dutdn * (dWall_bot + dWall_other)
+problem_adj_fine = form_adjoint_prob(
+    L_fine_st, up_fine, du_fine, vq_fine, tau_wall_bot_ufl_fine, BCs_adj_fine
+)
+
+print("Solving fine-space adjoint problem")
+lmbda_fine_ = problem_adj_fine.solve()
 
 ########### Write fields
 folder = Path("./tmp")
@@ -972,9 +790,9 @@ vtx_adj_p.write(0.0)
 vtx_adj_nu.write(0.0)
 
 u_adj_fine_, p_adj_fine_, nt_adj_fine_ = (
-    lmbda_coarse_on_fine_.split()[0].collapse(),
-    lmbda_coarse_on_fine_.split()[1].collapse(),
-    lmbda_coarse_on_fine_.split()[2].collapse(),
+    lmbda_fine_.split()[0].collapse(),
+    lmbda_fine_.split()[1].collapse(),
+    lmbda_fine_.split()[2].collapse(),
 )
 
 vtx_adj_u_fine = VTXWriter(
