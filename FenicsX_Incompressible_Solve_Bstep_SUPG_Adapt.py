@@ -336,7 +336,8 @@ def form_adjoint_prob(L, up, du, vq, J, BCs_adj):
     dJdu_sym = derivative(J, up, vq)
 
     # Form the adjoint problem
-    print("Solving adjoint problem")
+    if rank == 0:
+        print("Solving adjoint problem")
     problem_adj = LinearProblem(
         dRdu_T_sym,
         -dJdu_sym,
@@ -410,449 +411,461 @@ tdim = mesh.topology.dim
 fdim = tdim - 1
 
 
-ds = Measure("ds", domain=mesh, subdomain_data=fd, metadata={"quadrature_degree": 6})
-dx = Measure("dx", domain=mesh, metadata={"quadrature_degree": 6})
+for adapt_it_curr in range(adapt_it):
+    ds = Measure(
+        "ds", domain=mesh, subdomain_data=fd, metadata={"quadrature_degree": 6}
+    )
+    dx = Measure("dx", domain=mesh, metadata={"quadrature_degree": 6})
 
-x = SpatialCoordinate(mesh)
+    x = SpatialCoordinate(mesh)
 
-cell_map = mesh.topology.index_map(tdim)
-ncells = cell_map.size_global
-ncells_rank = cell_map.size_local
+    cell_map = mesh.topology.index_map(tdim)
+    ncells = cell_map.size_global
+    ncells_rank = cell_map.size_local
 
-# print("The number of elements is", ncells)
-
-# Boundary Tags
-ID_In = 8
-ID_Out = 9
-ID_Wall_other = 10
-ID_Wall_bot = 11
-
-
-################# Define Finite Element Space for Distance computation
-D_el = element("Lagrange", mesh.basix_cell(), K)  # Distance Element
-
-################# Define Distance Function Spaces
-D = functionspace(mesh, D_el)
-
-################# Define Distance Trial and Test Functions
-d = TrialFunction(D)
-d_test = TestFunction(D)
-
-################# Get wall distance field
-BCs_d = get_dist_BCs(mesh, D, ID_Wall_other, ID_Wall_bot, fdim, fd)
-d_ = solve_dist(mesh, d, d_test, dx, BCs_d)
-
-
-################# Define Primary Finite Element Spaces
-U_el = element(
-    "Lagrange", mesh.basix_cell(), K + 1, shape=(mesh.geometry.dim,)
-)  # Velocity Element
-P_el = element("Lagrange", mesh.basix_cell(), K)  # Pressure Element
-Nu_tilda_el = element("Lagrange", mesh.basix_cell(), K)  # Working Viscosity Element
-
-
-################# Define Mixed Function Spaces
-W_el = mixed_element([U_el, P_el, Nu_tilda_el])  # Define Mixed element
-W = functionspace(mesh, W_el)  # Define Mixed Function Space
-
-
-################# Define Trial and Test Functions
-du = TrialFunction(W)  # For Jacobian
-up = Function(W)
-u, p, nt = split(up)
-
-vq = TestFunction(W)
-v, q, z = split(vq)
-
-
-################# Define Function Spaces
-V_sub, V_map = W.sub(0).collapse()
-D_sub, D_map = W.sub(2).collapse()
-
-u_1 = Function(V_sub)
-nt_1 = Function(D_sub)
-
-
-################# Define Initial conditions
-u_1.interpolate(lambda x: np.stack((np.full(x.shape[1], vel_in), np.zeros(x.shape[1]))))
-nt_1.interpolate(lambda x: np.full(x.shape[1], 3 * nu_ref))
-
-up.sub(0).interpolate(u_1)
-up.sub(2).interpolate(nt_1)
-up.x.scatter_forward()
-
-
-################ Define Primitive Boundary Conditions
-
-
-# Turbulent inflow approximation fully developed
-def inflow(x):
-    umax = (8.0 / 7.0) * vel_in
-    vel_in_turb = umax * (1.0 - (np.abs(x[1] - 2.5) / 2.5)) ** (1 / 7)
-    return np.stack((np.full(x.shape[1], vel_in_turb), np.zeros(x.shape[1])))
-
-
-def noslip(x):
-    return np.stack((np.zeros(x.shape[1]), np.zeros(x.shape[1])))
-
-
-# Get BCs
-BCs_main = get_primal_BCs(
-    mesh, W, V_sub, nu_ref, ID_In, ID_Wall_other, ID_Wall_bot, fdim, fd
-)
-
-
-################ Useful Constatns
-iden = Identity(2)  # Identity Matrix
-nu = Constant(mesh, default_scalar_type(nu_ref))
-rho = Constant(mesh, default_scalar_type(rho_ref))
-dt = Constant(mesh, default_scalar_type(dt0))
-n = FacetNormal(mesh)
-
-# Form Residual
-L, L_unst = form_residual(mesh, up, vq, d_, u_1, nt_1, dx)
-
-
-################ Set Solver Definition
-petsc_options = {
-    "snes_type": "newtonls",
-    # "snes_linesearch_type": "secant",
-    "snes_linesearch_type": "bt",
-    "snes_linesearch_alpha": mu_1,
-    "snes_linesearch_order": ls_order,
-    "snes_atol": tol,
-    "snes_rtol": tol,
-    "snes_monitor": None,
-    "snes_max_it": max_newt,
-    "ksp_error_if_not_converged": True,
-    "ksp_type": "preonly",
-    "pc_type": "lu",
-    "pc_factor_mat_solver_type": "mumps",
-}
-
-problem_RANS_steady = NonlinearProblem(
-    L,
-    up,
-    bcs=BCs_main,
-    petsc_options=petsc_options,
-    petsc_options_prefix="RANS_Solve_steady",
-)
-
-problem_RANS_unsteady = NonlinearProblem(
-    L_unst,
-    up,
-    bcs=BCs_main,
-    petsc_options=petsc_options,
-    petsc_options_prefix="RANS_Solve_unsteady",
-)
-
-# Loop over time until solution stops changing
-ts_diff = Function(W)
-if rank == 0:
-    print("Starting pseudo time-stepping")
-up_1 = up.x.array.copy()
-for i in range(max_ts):
     if rank == 0:
-        print("Starting time step:", i)
-    # Solve unsteady problem
-    problem_RANS_unsteady.solve()
-    converged = problem_RANS_unsteady.solver.getConvergedReason()
+        # Print mesh statistics
+        print(f"Number of Cells: {ncells}")
 
-    # Check if converged
-    if converged > 0:
-        # Check the relative change between iterations
-        ts_diff.x.array[:] = up.x.array - up_1
-        delta = la.norm(ts_diff.x) / la.norm(up.x)
+    # print("The number of elements is", ncells)
+
+    # Boundary Tags
+    ID_In = 8
+    ID_Out = 9
+    ID_Wall_other = 10
+    ID_Wall_bot = 11
+
+    ################# Define Finite Element Space for Distance computation
+    D_el = element("Lagrange", mesh.basix_cell(), K)  # Distance Element
+
+    ################# Define Distance Function Spaces
+    D = functionspace(mesh, D_el)
+
+    ################# Define Distance Trial and Test Functions
+    d = TrialFunction(D)
+    d_test = TestFunction(D)
+
+    ################# Get wall distance field
+    BCs_d = get_dist_BCs(mesh, D, ID_Wall_other, ID_Wall_bot, fdim, fd)
+    d_ = solve_dist(mesh, d, d_test, dx, BCs_d)
+
+    ################# Define Primary Finite Element Spaces
+    U_el = element(
+        "Lagrange", mesh.basix_cell(), K + 1, shape=(mesh.geometry.dim,)
+    )  # Velocity Element
+    P_el = element("Lagrange", mesh.basix_cell(), K)  # Pressure Element
+    Nu_tilda_el = element("Lagrange", mesh.basix_cell(), K)  # Working Viscosity Element
+
+    ################# Define Mixed Function Spaces
+    W_el = mixed_element([U_el, P_el, Nu_tilda_el])  # Define Mixed element
+    W = functionspace(mesh, W_el)  # Define Mixed Function Space
+
+    ################# Define Trial and Test Functions
+    du = TrialFunction(W)  # For Jacobian
+    up = Function(W)
+    u, p, nt = split(up)
+
+    vq = TestFunction(W)
+    v, q, z = split(vq)
+
+    ################# Define Function Spaces
+    V_sub, V_map = W.sub(0).collapse()
+    D_sub, D_map = W.sub(2).collapse()
+
+    u_1 = Function(V_sub)
+    nt_1 = Function(D_sub)
+
+    ################# Define Initial conditions
+    u_1.interpolate(
+        lambda x: np.stack((np.full(x.shape[1], vel_in), np.zeros(x.shape[1])))
+    )
+    nt_1.interpolate(lambda x: np.full(x.shape[1], 3 * nu_ref))
+
+    up.sub(0).interpolate(u_1)
+    up.sub(2).interpolate(nt_1)
+    up.x.scatter_forward()
+
+    ################ Define Primitive Boundary Conditions
+
+    # Turbulent inflow approximation fully developed
+    def inflow(x):
+        umax = (8.0 / 7.0) * vel_in
+        vel_in_turb = umax * (1.0 - (np.abs(x[1] - 2.5) / 2.5)) ** (1 / 7)
+        return np.stack((np.full(x.shape[1], vel_in_turb), np.zeros(x.shape[1])))
+
+    def noslip(x):
+        return np.stack((np.zeros(x.shape[1]), np.zeros(x.shape[1])))
+
+    # Get BCs
+    BCs_main = get_primal_BCs(
+        mesh, W, V_sub, nu_ref, ID_In, ID_Wall_other, ID_Wall_bot, fdim, fd
+    )
+
+    ################ Useful Constatns
+    iden = Identity(2)  # Identity Matrix
+    nu = Constant(mesh, default_scalar_type(nu_ref))
+    rho = Constant(mesh, default_scalar_type(rho_ref))
+    dt = Constant(mesh, default_scalar_type(dt0))
+    n = FacetNormal(mesh)
+
+    # Form Residual
+    L, L_unst = form_residual(mesh, up, vq, d_, u_1, nt_1, dx)
+
+    ################ Set Solver Definition
+    petsc_options = {
+        "snes_type": "newtonls",
+        # "snes_linesearch_type": "secant",
+        "snes_linesearch_type": "bt",
+        "snes_linesearch_alpha": mu_1,
+        "snes_linesearch_order": ls_order,
+        "snes_atol": tol,
+        "snes_rtol": tol,
+        "snes_monitor": None,
+        "snes_max_it": max_newt,
+        "ksp_error_if_not_converged": True,
+        "ksp_type": "preonly",
+        "pc_type": "lu",
+        "pc_factor_mat_solver_type": "mumps",
+    }
+
+    problem_RANS_steady = NonlinearProblem(
+        L,
+        up,
+        bcs=BCs_main,
+        petsc_options=petsc_options,
+        petsc_options_prefix="RANS_Solve_steady",
+    )
+
+    problem_RANS_unsteady = NonlinearProblem(
+        L_unst,
+        up,
+        bcs=BCs_main,
+        petsc_options=petsc_options,
+        petsc_options_prefix="RANS_Solve_unsteady",
+    )
+
+    # Loop over time until solution stops changing
+    ts_diff = Function(W)
+    if rank == 0:
+        print("Starting pseudo time-stepping")
+    up_1 = up.x.array.copy()
+    for i in range(max_ts):
         if rank == 0:
-            print("The relative change is:", delta)
+            print("Starting time step:", i)
+        # Solve unsteady problem
+        problem_RANS_unsteady.solve()
+        converged = problem_RANS_unsteady.solver.getConvergedReason()
 
-        # Proceed to steady solve if below tolerance
-        if (delta < tol_exit) and (dt.value > dt_min_exit):
-            break
-        # Otherwise, increase dt and move to the next time step
-        else:
-            dt.value = min(dt.value * dt_increase_fac, dt_max)
+        # Check if converged
+        if converged > 0:
+            # Check the relative change between iterations
+            ts_diff.x.array[:] = up.x.array - up_1
+            delta = la.norm(ts_diff.x) / la.norm(up.x)
             if rank == 0:
-                print("Newton solver converged, increasing time step to dt=", dt.value)
+                print("The relative change is:", delta)
 
-            up_1 = up.x.array.copy()
+            # Proceed to steady solve if below tolerance
+            if (delta < tol_exit) and (dt.value > dt_min_exit):
+                break
+            # Otherwise, increase dt and move to the next time step
+            else:
+                dt.value = min(dt.value * dt_increase_fac, dt_max)
+                if rank == 0:
+                    print(
+                        "Newton solver converged, increasing time step to dt=", dt.value
+                    )
 
-            u_1.x.array[:] = up.x.array[V_map]
-            nt_1.x.array[:] = up.x.array[D_map]
+                up_1 = up.x.array.copy()
 
-            u_1.x.scatter_forward()
-            nt_1.x.scatter_forward()
+                u_1.x.array[:] = up.x.array[V_map]
+                nt_1.x.array[:] = up.x.array[D_map]
 
-    # Failed to converge, decrease time step
-    else:
-        dt.value /= dt_decrease_fac
-        if rank == 0:
-            print("Newton solver failed to converge, decreasing time step to", dt.value)
+                u_1.x.scatter_forward()
+                nt_1.x.scatter_forward()
 
-        assert dt.value > dt_min, f"dt dropped below the minimum value, exiting"
+        # Failed to converge, decrease time step
+        else:
+            dt.value /= dt_decrease_fac
+            if rank == 0:
+                print(
+                    "Newton solver failed to converge, decreasing time step to",
+                    dt.value,
+                )
 
-        up.x.array[:] = up_1
-        up.x.scatter_forward()
+            assert dt.value > dt_min, f"dt dropped below the minimum value, exiting"
 
+            up.x.array[:] = up_1
+            up.x.scatter_forward()
 
-# Solve a steady problem
-print("Attempting steady Newton problem")
-problem_RANS_steady.solve()
-converged = problem_RANS_steady.solver.getConvergedReason()
-num_iter = problem_RANS_steady.solver.getIterationNumber()
-assert converged > 0, f"Solver did not converge, got {converged}."
-print(
-    f"Solver converged after {num_iter} iterations with converged reason {converged}."
-)
+    # Solve a steady problem
+    if rank == 0:
+        print("Attempting steady Newton problem")
+    problem_RANS_steady.solve()
+    converged = problem_RANS_steady.solver.getConvergedReason()
+    num_iter = problem_RANS_steady.solver.getIterationNumber()
+    assert converged > 0, f"Solver did not converge, got {converged}."
+    print(
+        f"Solver converged after {num_iter} iterations with converged reason {converged}."
+    )
 
+    ################ Get fields
+    u_, p_, nt_ = (
+        up.split()[0].collapse(),
+        up.split()[1].collapse(),
+        up.split()[2].collapse(),
+    )
 
-################ Get fields
-u_, p_, nt_ = (
-    up.split()[0].collapse(),
-    up.split()[1].collapse(),
-    up.split()[2].collapse(),
-)
+    ################ Compute wall shear stress
+    dWall_bot = Measure("ds", domain=mesh, subdomain_data=fd, subdomain_id=ID_Wall_bot)
+    dWall_other = Measure(
+        "ds", domain=mesh, subdomain_data=fd, subdomain_id=ID_Wall_other
+    )
 
-################ Compute wall shear stress
-dWall_bot = Measure("ds", domain=mesh, subdomain_data=fd, subdomain_id=ID_Wall_bot)
-dWall_other = Measure("ds", domain=mesh, subdomain_data=fd, subdomain_id=ID_Wall_other)
+    n = FacetNormal(mesh)
 
-n = FacetNormal(mesh)
+    t_rot_cw = as_vector((n[1], -n[0]))
+    t_flag = conditional(t_rot_cw[0] < 0, -1, 1)
+    t = t_flag * t_rot_cw
+    dutdn = dot(dot(grad(u), n), t)
 
-t_rot_cw = as_vector((n[1], -n[0]))
-t_flag = conditional(t_rot_cw[0] < 0, -1, 1)
-t = t_flag * t_rot_cw
-dutdn = dot(dot(grad(u), n), t)
+    tau_wall_all_ufl = nu * rho * dutdn * (dWall_bot + dWall_other)
+    tau_wall_all = form(nu * rho * dutdn * (dWall_bot + dWall_other))
 
-tau_wall_all_ufl = nu * rho * dutdn * (dWall_bot + dWall_other)
-tau_wall_all = form(nu * rho * dutdn * (dWall_bot + dWall_other))
+    BCs_adj = get_adjoint_BCs(
+        mesh, W, V_sub, ID_In, ID_Wall_other, ID_Wall_bot, fdim, fd
+    )
 
+    # Form adjoint problem
+    problem_adj = form_adjoint_prob(L, up, du, vq, tau_wall_all_ufl, BCs_adj)
+    lmbda_ = problem_adj.solve()
 
-BCs_adj = get_adjoint_BCs(mesh, W, V_sub, ID_In, ID_Wall_other, ID_Wall_bot, fdim, fd)
+    # Form fine space
+    U_el_fine = element(
+        "Lagrange", mesh.basix_cell(), K + 2, shape=(mesh.geometry.dim,)
+    )  # Fine Velocity Element
+    P_el_fine = element("Lagrange", mesh.basix_cell(), K + 1)  # Fine Pressure Element
+    Nu_tilda_el_fine = element(
+        "Lagrange", mesh.basix_cell(), K + 1
+    )  # Fine Working Viscosity Element
 
-# Form adjoint problem
-problem_adj = form_adjoint_prob(L, up, du, vq, tau_wall_all_ufl, BCs_adj)
-lmbda_ = problem_adj.solve()
+    W_el_fine = mixed_element(
+        [U_el_fine, P_el_fine, Nu_tilda_el_fine]
+    )  # Define Fine Mixed element
+    W_fine = functionspace(mesh, W_el_fine)  # Define Fine Mixed Function Space
 
-# Form fine space
-U_el_fine = element(
-    "Lagrange", mesh.basix_cell(), K + 2, shape=(mesh.geometry.dim,)
-)  # Fine Velocity Element
-P_el_fine = element("Lagrange", mesh.basix_cell(), K + 1)  # Fine Pressure Element
-Nu_tilda_el_fine = element(
-    "Lagrange", mesh.basix_cell(), K + 1
-)  # Fine Working Viscosity Element
+    # Interpolate adjoint onto the fine space
+    lmbda_coarse_on_fine_ = Function(W_fine)
+    lmbda_coarse_on_fine_.sub(0).interpolate(lmbda_.sub(0))
+    lmbda_coarse_on_fine_.sub(1).interpolate(lmbda_.sub(1))
+    lmbda_coarse_on_fine_.sub(2).interpolate(lmbda_.sub(2))
+    lmbda_coarse_on_fine_.x.scatter_forward()
 
-W_el_fine = mixed_element(
-    [U_el_fine, P_el_fine, Nu_tilda_el_fine]
-)  # Define Fine Mixed element
-W_fine = functionspace(mesh, W_el_fine)  # Define Fine Mixed Function Space
+    # Form fine space trial/test functions
+    du_fine = TrialFunction(W_fine)  # For Jacobian
+    up_fine = Function(W_fine)
 
-# Interpolate adjoint onto the fine space
-lmbda_coarse_on_fine_ = Function(W_fine)
-lmbda_coarse_on_fine_.sub(0).interpolate(lmbda_.sub(0))
-lmbda_coarse_on_fine_.sub(1).interpolate(lmbda_.sub(1))
-lmbda_coarse_on_fine_.sub(2).interpolate(lmbda_.sub(2))
-lmbda_coarse_on_fine_.x.scatter_forward()
+    up_fine.sub(0).interpolate(up.sub(0))
+    up_fine.sub(1).interpolate(up.sub(1))
+    up_fine.sub(2).interpolate(up.sub(2))
+    up_fine.x.scatter_forward()
 
-# Form fine space trial/test functions
-du_fine = TrialFunction(W_fine)  # For Jacobian
-up_fine = Function(W_fine)
+    u_fine, p_fine, nt_fine = split(up_fine)
+    vq_fine = TestFunction(W_fine)
 
-up_fine.sub(0).interpolate(up.sub(0))
-up_fine.sub(1).interpolate(up.sub(1))
-up_fine.sub(2).interpolate(up.sub(2))
-up_fine.x.scatter_forward()
+    V_sub_fine, V_map_fine = W_fine.sub(0).collapse()
+    D_sub_fine, D_map_fine = W_fine.sub(2).collapse()
+    u_1_fine = Function(V_sub)
+    nt_1_fine = Function(D_sub)
 
-u_fine, p_fine, nt_fine = split(up_fine)
-vq_fine = TestFunction(W_fine)
+    # Form fine space distance function
+    D_el_fine = element("Lagrange", mesh.basix_cell(), K + 1)  # Distance Element
+    D_fine = functionspace(mesh, D_el_fine)
 
-V_sub_fine, V_map_fine = W_fine.sub(0).collapse()
-D_sub_fine, D_map_fine = W_fine.sub(2).collapse()
-u_1_fine = Function(V_sub)
-nt_1_fine = Function(D_sub)
+    d_fine = TrialFunction(D_fine)
+    d_test_fine = TestFunction(D_fine)
 
-# Form fine space distance function
-D_el_fine = element("Lagrange", mesh.basix_cell(), K + 1)  # Distance Element
-D_fine = functionspace(mesh, D_el_fine)
+    BCs_d_fine = get_dist_BCs(mesh, D_fine, ID_Wall_other, ID_Wall_bot, fdim, fd)
+    d_fine_ = solve_dist(mesh, d, d_test, dx, BCs_d)
 
-d_fine = TrialFunction(D_fine)
-d_test_fine = TestFunction(D_fine)
+    # Form fine space residual
+    L_fine_st, _ = form_residual(
+        mesh, up_fine, vq_fine, d_fine_, u_1_fine, nt_1_fine, dx
+    )
 
-BCs_d_fine = get_dist_BCs(mesh, D_fine, ID_Wall_other, ID_Wall_bot, fdim, fd)
-d_fine_ = solve_dist(mesh, d, d_test, dx, BCs_d)
+    # Solve fine space adjoint problem
+    BCs_adj_fine = get_adjoint_BCs(
+        mesh, W_fine, V_sub_fine, ID_In, ID_Wall_other, ID_Wall_bot, fdim, fd
+    )
 
-# Form fine space residual
-L_fine_st, _ = form_residual(mesh, up_fine, vq_fine, d_fine_, u_1_fine, nt_1_fine, dx)
+    dutdn = dot(dot(grad(u_fine), n), t)
+    tau_wall_all_ufl_fine = nu * rho * dutdn * (dWall_bot + dWall_other)
+    problem_adj_fine = form_adjoint_prob(
+        L_fine_st, up_fine, du_fine, vq_fine, tau_wall_all_ufl_fine, BCs_adj_fine
+    )
 
-# Solve fine space adjoint problem
-BCs_adj_fine = get_adjoint_BCs(
-    mesh, W_fine, V_sub_fine, ID_In, ID_Wall_other, ID_Wall_bot, fdim, fd
-)
+    if rank == 0:
+        print("Solving fine-space adjoint problem")
+    lmbda_fine_ = problem_adj_fine.solve()
 
-dutdn = dot(dot(grad(u_fine), n), t)
-tau_wall_all_ufl_fine = nu * rho * dutdn * (dWall_bot + dWall_other)
-problem_adj_fine = form_adjoint_prob(
-    L_fine_st, up_fine, du_fine, vq_fine, tau_wall_all_ufl_fine, BCs_adj_fine
-)
+    # Get error estimate by weighting the adjoint with the residual
+    dJ_est = action(L_fine_st, lmbda_fine_)
+    dJ_est_compiled = form(dJ_est)
+    dJ_eval_list = mesh.comm.gather(assemble_scalar(dJ_est_compiled), root=0)
 
-print("Solving fine-space adjoint problem")
-lmbda_fine_ = problem_adj_fine.solve()
+    tau_wall_eval_list_bot = mesh.comm.gather(assemble_scalar(tau_wall_all), root=0)
 
+    if rank == 0:
+        tau_wall_eval = sum(tau_wall_eval_list_bot)
+        dJ_eval = sum(dJ_eval_list)
+        print(
+            f"Wall Shear stress:{tau_wall_eval}, J: {dJ_eval}, J_corrected: {dJ_eval + tau_wall_eval}"
+        )
 
-# Get error estimate by weighting the adjoint with the residual
-dJ_est = action(L_fine_st, lmbda_fine_)
-dJ_est_compiled = form(dJ_est)
-dJ_eval_list = mesh.comm.gather(assemble_scalar(dJ_est_compiled), root=0)
+    if adapt_it_curr != adapt_it - 1:
+        # Form an adaptive indicator via delta adjoint weighted residual
+        dlmbda_fine_ = Function(W_fine)
+        dlmbda_fine_.x.array[:] = (
+            lmbda_fine_.x.array[:] - lmbda_coarse_on_fine_.x.array[:]
+        )
 
-tau_wall_eval_list_bot = mesh.comm.gather(assemble_scalar(tau_wall_all), root=0)
+        const_DG_el = element("DG", mesh.basix_cell(), 0)  # Constant DG space
+        const_DG = functionspace(mesh, const_DG_el)
+        w = TestFunction(const_DG)
 
-if rank == 0:
-    tau_wall_eval = sum(tau_wall_eval_list_bot)
-    dJ_eval = sum(dJ_eval_list)
-    print("The wall shear stress is", tau_wall_eval)
-    print("The error estimate is", dJ_eval)
+        eta_compile = form(replace(L_fine_st, {vq_fine: w * dlmbda_fine_}))
+        eta_vals = assemble_vector(eta_compile)
+        eta_vals.scatter_reverse(la.InsertMode.add)
 
+        cell_dofs = const_DG.dofmap.list[:ncells_rank, 0]
+        adapt_indicator = np.abs(eta_vals.array[cell_dofs])
 
-# Form an adaptive indicator via delta adjoint weighted residual
-dlmbda_fine_ = Function(W_fine)
-dlmbda_fine_.x.array[:] = lmbda_fine_.x.array[:] - lmbda_coarse_on_fine_.x.array[:]
+        # Concatenate all the cells together and figure out adaptation threshold
+        all_eta = np.concatenate(comm.allgather(adapt_indicator))
+        eta_threshold = np.percentile(all_eta, (1.0 - adapt_ff) * 100)
 
-const_DG_el = element("DG", mesh.basix_cell(), 0)  # Constant DG space
-const_DG = functionspace(mesh, const_DG_el)
-w = TestFunction(const_DG)
+        # Find cells to adapt
+        cells_adapt = np.where(adapt_indicator >= eta_threshold)[0].astype(np.int32)
 
-eta_compile = form(replace(L_fine_st, {vq_fine: w * dlmbda_fine_}))
-eta_vals = assemble_vector(eta_compile)
-eta_vals.scatter_reverse(la.InsertMode.add)
+        ########### Adapt the mesh
+        mesh.topology.create_entities(1)
+        local_edges = compute_incident_entities(
+            mesh.topology, cells_adapt, mesh.topology.dim, 1
+        )
+        refined_mesh, pcell, pfacet = refine(
+            mesh,
+            local_edges,
+            partitioner=None,
+            option=RefinementOption.parent_cell_and_facet,
+        )
+        refined_mesh.topology.create_connectivity(
+            refined_mesh.topology.dim, refined_mesh.topology.dim - 1
+        )
+        fd = transfer_meshtag(fd, refined_mesh, pcell, pfacet)
+        refined_mesh.topology.create_connectivity(
+            refined_mesh.topology.dim - 1, refined_mesh.topology.dim
+        )
 
-cell_dofs = const_DG.dofmap.list[:ncells_rank, 0]
-adapt_indicator = np.abs(eta_vals.array[cell_dofs])
+        # Set mesh
+        mesh = refined_mesh
 
+    ########### Write fields
+    folder = Path("./tmp")
+    folder.mkdir(exist_ok=True, parents=True)
+    vtx_u = VTXWriter(
+        mesh.comm,
+        folder / ("Velocity" + "_.bp"),
+        [u_],
+        engine="BP4",
+    )
+    vtx_p = VTXWriter(
+        mesh.comm,
+        folder / ("Pressure" + "_.bp"),
+        [p_],
+        engine="BP4",
+    )
 
-# Concatenate all the cells together and figure out adaptation threshold
-all_eta = np.concatenate(comm.allgather(adapt_indicator))
-eta_threshold = np.percentile(all_eta, (1.0 - adapt_ff) * 100)
+    vtx_nu = VTXWriter(
+        mesh.comm,
+        folder / ("Working_Viscosity" + "_.bp"),
+        [nt_],
+        engine="BP4",
+    )
 
-# Find cells to adapt
-cells_adapt = np.where(adapt_indicator >= eta_threshold)[0].astype(np.int32)
+    dist_func = Function(D)
+    dist_func.interpolate(Expression(d_, D.element.interpolation_points))
+    dist_func.x.scatter_forward()
+    vtx_d = VTXWriter(
+        mesh.comm,
+        folder / ("Distance" + "_.bp"),
+        [dist_func],
+        engine="BP4",
+    )
 
-########### Adapt the mesh
-mesh.topology.create_entities(1)
-local_edges = compute_incident_entities(
-    mesh.topology, cells_adapt, mesh.topology.dim, 1
-)
-refined_mesh, pcell, pfacet = refine(
-    mesh, local_edges, partitioner=None, option=RefinementOption.parent_cell_and_facet
-)
-refined_mesh.topology.create_connectivity(
-    refined_mesh.topology.dim, refined_mesh.topology.dim - 1
-)
-fd = transfer_meshtag(fd, refined_mesh, pcell, pfacet)
-refined_mesh.topology.create_connectivity(
-    refined_mesh.topology.dim - 1, refined_mesh.topology.dim
-)
+    vtx_u.write(0.0)
+    vtx_p.write(0.0)
+    vtx_nu.write(0.0)
+    vtx_d.write(0.0)
 
+    # Adjoint
+    u_adj_, p_adj_, nt_adj_ = (
+        lmbda_.split()[0].collapse(),
+        lmbda_.split()[1].collapse(),
+        lmbda_.split()[2].collapse(),
+    )
 
-########### Write fields
-folder = Path("./tmp")
-folder.mkdir(exist_ok=True, parents=True)
-vtx_u = VTXWriter(
-    mesh.comm,
-    folder / ("Velocity" + "_.bp"),
-    [u_],
-    engine="BP4",
-)
-vtx_p = VTXWriter(
-    mesh.comm,
-    folder / ("Pressure" + "_.bp"),
-    [p_],
-    engine="BP4",
-)
+    vtx_adj_u = VTXWriter(
+        mesh.comm,
+        folder / ("Adjoint_Velocity" + "_.bp"),
+        [u_adj_],
+        engine="BP4",
+    )
+    vtx_adj_p = VTXWriter(
+        mesh.comm,
+        folder / ("Adjoint_Pressure" + "_.bp"),
+        [p_adj_],
+        engine="BP4",
+    )
 
-vtx_nu = VTXWriter(
-    mesh.comm,
-    folder / ("Working_Viscosity" + "_.bp"),
-    [nt_],
-    engine="BP4",
-)
+    vtx_adj_nu = VTXWriter(
+        mesh.comm,
+        folder / ("Adjoint_Working_Viscosity" + "_.bp"),
+        [nt_adj_],
+        engine="BP4",
+    )
 
-dist_func = Function(D)
-dist_func.interpolate(Expression(d_, D.element.interpolation_points))
-dist_func.x.scatter_forward()
-vtx_d = VTXWriter(
-    mesh.comm,
-    folder / ("Distance" + "_.bp"),
-    [dist_func],
-    engine="BP4",
-)
+    vtx_adj_u.write(0.0)
+    vtx_adj_p.write(0.0)
+    vtx_adj_nu.write(0.0)
 
-vtx_u.write(0.0)
-vtx_p.write(0.0)
-vtx_nu.write(0.0)
-vtx_d.write(0.0)
+    u_adj_fine_, p_adj_fine_, nt_adj_fine_ = (
+        lmbda_fine_.split()[0].collapse(),
+        lmbda_fine_.split()[1].collapse(),
+        lmbda_fine_.split()[2].collapse(),
+    )
 
+    vtx_adj_u_fine = VTXWriter(
+        mesh.comm,
+        folder / ("Adjoint_Velocity_fine" + "_.bp"),
+        [u_adj_fine_],
+        engine="BP4",
+    )
+    vtx_adj_p_fine = VTXWriter(
+        mesh.comm,
+        folder / ("Adjoint_Pressure_fine" + "_.bp"),
+        [p_adj_fine_],
+        engine="BP4",
+    )
 
-# Adjoint
-u_adj_, p_adj_, nt_adj_ = (
-    lmbda_.split()[0].collapse(),
-    lmbda_.split()[1].collapse(),
-    lmbda_.split()[2].collapse(),
-)
+    vtx_adj_nu_fine = VTXWriter(
+        mesh.comm,
+        folder / ("Adjoint_Working_Viscosity_fine" + "_.bp"),
+        [nt_adj_fine_],
+        engine="BP4",
+    )
 
-vtx_adj_u = VTXWriter(
-    mesh.comm,
-    folder / ("Adjoint_Velocity" + "_.bp"),
-    [u_adj_],
-    engine="BP4",
-)
-vtx_adj_p = VTXWriter(
-    mesh.comm,
-    folder / ("Adjoint_Pressure" + "_.bp"),
-    [p_adj_],
-    engine="BP4",
-)
-
-vtx_adj_nu = VTXWriter(
-    mesh.comm,
-    folder / ("Adjoint_Working_Viscosity" + "_.bp"),
-    [nt_adj_],
-    engine="BP4",
-)
-
-vtx_adj_u.write(0.0)
-vtx_adj_p.write(0.0)
-vtx_adj_nu.write(0.0)
-
-u_adj_fine_, p_adj_fine_, nt_adj_fine_ = (
-    lmbda_fine_.split()[0].collapse(),
-    lmbda_fine_.split()[1].collapse(),
-    lmbda_fine_.split()[2].collapse(),
-)
-
-vtx_adj_u_fine = VTXWriter(
-    mesh.comm,
-    folder / ("Adjoint_Velocity_fine" + "_.bp"),
-    [u_adj_fine_],
-    engine="BP4",
-)
-vtx_adj_p_fine = VTXWriter(
-    mesh.comm,
-    folder / ("Adjoint_Pressure_fine" + "_.bp"),
-    [p_adj_fine_],
-    engine="BP4",
-)
-
-vtx_adj_nu_fine = VTXWriter(
-    mesh.comm,
-    folder / ("Adjoint_Working_Viscosity_fine" + "_.bp"),
-    [nt_adj_fine_],
-    engine="BP4",
-)
-
-vtx_adj_u_fine.write(0.0)
-vtx_adj_p_fine.write(0.0)
-vtx_adj_nu_fine.write(0.0)
+    vtx_adj_u_fine.write(0.0)
+    vtx_adj_p_fine.write(0.0)
+    vtx_adj_nu_fine.write(0.0)
 
 
 quit()
