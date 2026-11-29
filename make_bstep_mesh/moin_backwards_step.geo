@@ -6,7 +6,7 @@ H_channel = 5*H; // Channel height
 
 
 // Backwards Step Points
-lc_e = 0.07;
+lc_e = 0.05;
 Point(1) = {0.0, 0.0, 0.0, lc_e};
 Point(2) = {Ls, 0.0, 0.0, lc_e};
 Point(3) = {Ls, -H, 0.0, lc_e};

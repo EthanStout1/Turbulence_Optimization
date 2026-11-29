@@ -393,16 +393,18 @@ mu_1 = 1e-4  # Backtracking line search fac
 
 ################# Adaptation parameters
 adapt_ff = 0.1  # Fixed fraction for mesh adaptation
-adapt_it = 12  # Number of adaptation iterations
+adapt_it = 10  # Number of adaptation iterations
 
 ################# Read in Mesh
-with XDMFFile(MPI.COMM_WORLD, "make_bstep_mesh/moin_backwards_step.xdmf", "r") as xdmf:
+with XDMFFile(
+    MPI.COMM_WORLD, "make_bstep_mesh/moin_backwards_step_fine_test.xdmf", "r"
+) as xdmf:
     mesh = xdmf.read_mesh(name="Grid", ghost_mode=GhostMode.none)
     cd = xdmf.read_meshtags(mesh, name="Grid")
 mesh.topology.create_connectivity(mesh.topology.dim, mesh.topology.dim - 1)
 
 with XDMFFile(
-    MPI.COMM_WORLD, "make_bstep_mesh/moin_backwards_step_facets.xdmf", "r"
+    MPI.COMM_WORLD, "make_bstep_mesh/moin_backwards_step_fine_test_facets.xdmf", "r"
 ) as xdmf:
     fd = xdmf.read_meshtags(mesh, name="Grid")
 mesh.topology.create_connectivity(mesh.topology.dim - 1, mesh.topology.dim)
