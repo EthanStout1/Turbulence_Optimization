@@ -23,9 +23,11 @@ from ufl import (
     as_vector,
     adjoint,
     conditional,
+    action,
+    replace,
 )
 from basix.ufl import element, mixed_element
-from dolfinx import la, default_scalar_type, log
+from dolfinx import la, default_scalar_type, log, mesh
 from dolfinx.fem import (
     Constant,
     Expression,
@@ -36,9 +38,17 @@ from dolfinx.fem import (
     locate_dofs_topological,
     form,
     assemble_scalar,
+    assemble_vector,
 )
 
 from dolfinx.fem.petsc import LinearProblem, NonlinearProblem
+from dolfinx.mesh import (
+    GhostMode,
+    transfer_meshtag,
+    compute_incident_entities,
+    refine,
+    RefinementOption,
+)
 
 from dolfinx.nls.petsc import NewtonSolver
 from dolfinx.io import XDMFFile, VTXWriter
@@ -380,9 +390,13 @@ ls_order = 3  # Line search order
 mu_1 = 1e-4  # Backtracking line search fac
 
 
+################# Adaptation parameters
+adapt_ff = 0.1  # Fixed fraction for mesh adaptation
+adapt_it = 12  # Number of adaptation iterations
+
 ################# Read in Mesh
 with XDMFFile(MPI.COMM_WORLD, "make_bstep_mesh/moin_backwards_step.xdmf", "r") as xdmf:
-    mesh = xdmf.read_mesh(name="Grid")
+    mesh = xdmf.read_mesh(name="Grid", ghost_mode=GhostMode.none)
     cd = xdmf.read_meshtags(mesh, name="Grid")
 mesh.topology.create_connectivity(mesh.topology.dim, mesh.topology.dim - 1)
 
@@ -400,6 +414,12 @@ ds = Measure("ds", domain=mesh, subdomain_data=fd, metadata={"quadrature_degree"
 dx = Measure("dx", domain=mesh, metadata={"quadrature_degree": 6})
 
 x = SpatialCoordinate(mesh)
+
+cell_map = mesh.topology.index_map(tdim)
+ncells = cell_map.size_global
+ncells_rank = cell_map.size_local
+
+# print("The number of elements is", ncells)
 
 # Boundary Tags
 ID_In = 8
@@ -422,36 +442,6 @@ d_test = TestFunction(D)
 BCs_d = get_dist_BCs(mesh, D, ID_Wall_other, ID_Wall_bot, fdim, fd)
 d_ = solve_dist(mesh, d, d_test, dx, BCs_d)
 
-
-################# Define Distance Boundary Conditions
-# wall_dofs_other_d = locate_dofs_topological(D, fdim, fd.find(ID_Wall_other))
-# bc_wall_other_d = dirichletbc(PETSc.ScalarType(0.0), wall_dofs_other_d, D)
-# wall_dofs_bot_d = locate_dofs_topological(D, fdim, fd.find(ID_Wall_bot))
-# bc_wall_bot_d = dirichletbc(PETSc.ScalarType(0.0), wall_dofs_bot_d, D)
-# BCs_d = [bc_wall_other_d, bc_wall_bot_d]
-#
-################## Define distance FEM Problem
-# a = inner(grad(d), grad(d_test)) * dx
-# L = d_test * dx
-#
-#
-################## Solve distance FEM Problem
-# problem_poiss = LinearProblem(
-#    a,
-#    L,
-#    bcs=BCs_d,
-#    petsc_options={
-#        "ksp_type": "preonly",
-#        "pc_type": "lu",
-#        "pc_factor_mat_solver_type": "mumps",
-#    },
-#    petsc_options_prefix="Poisson_distance",
-# )
-#
-# phi_ = problem_poiss.solve()
-# grad_phi_sq_ = inner(grad(phi_), grad(phi_))
-## d_ = sqrt(grad_phi_sq_ + 2 * phi_) - sqrt(grad_phi_sq_)
-# d_ = max_value(sqrt(grad_phi_sq_ + 2 * phi_) - sqrt(grad_phi_sq_), 1e-12)
 
 ################# Define Primary Finite Element Spaces
 U_el = element(
@@ -493,18 +483,6 @@ up.x.scatter_forward()
 
 
 ################ Define Primitive Boundary Conditions
-
-
-# Uniform inflow
-# def inflow(x):
-#    return np.stack((np.full(x.shape[1], vel_in), np.zeros(x.shape[1])))
-
-
-# Parabolic inflow
-# def inflow(x):
-#    eta = (x[1] - 0) / (1)
-#    ux = 6.0 * vel_in * eta * (1.0 - eta)
-#    return np.stack((ux, np.zeros_like(ux)))
 
 
 # Turbulent inflow approximation fully developed
@@ -646,12 +624,14 @@ t_flag = conditional(t_rot_cw[0] < 0, -1, 1)
 t = t_flag * t_rot_cw
 dutdn = dot(dot(grad(u), n), t)
 
-tau_wall_bot_ufl = nu * rho * dutdn * (dWall_bot + dWall_other)
+tau_wall_all_ufl = nu * rho * dutdn * (dWall_bot + dWall_other)
+tau_wall_all = form(nu * rho * dutdn * (dWall_bot + dWall_other))
+
 
 BCs_adj = get_adjoint_BCs(mesh, W, V_sub, ID_In, ID_Wall_other, ID_Wall_bot, fdim, fd)
 
 # Form adjoint problem
-problem_adj = form_adjoint_prob(L, up, du, vq, tau_wall_bot_ufl, BCs_adj)
+problem_adj = form_adjoint_prob(L, up, du, vq, tau_wall_all_ufl, BCs_adj)
 lmbda_ = problem_adj.solve()
 
 # Form fine space
@@ -673,7 +653,7 @@ lmbda_coarse_on_fine_ = Function(W_fine)
 lmbda_coarse_on_fine_.sub(0).interpolate(lmbda_.sub(0))
 lmbda_coarse_on_fine_.sub(1).interpolate(lmbda_.sub(1))
 lmbda_coarse_on_fine_.sub(2).interpolate(lmbda_.sub(2))
-up.x.scatter_forward()
+lmbda_coarse_on_fine_.x.scatter_forward()
 
 # Form fine space trial/test functions
 du_fine = TrialFunction(W_fine)  # For Jacobian
@@ -711,13 +691,68 @@ BCs_adj_fine = get_adjoint_BCs(
 )
 
 dutdn = dot(dot(grad(u_fine), n), t)
-tau_wall_bot_ufl_fine = nu * rho * dutdn * (dWall_bot + dWall_other)
+tau_wall_all_ufl_fine = nu * rho * dutdn * (dWall_bot + dWall_other)
 problem_adj_fine = form_adjoint_prob(
-    L_fine_st, up_fine, du_fine, vq_fine, tau_wall_bot_ufl_fine, BCs_adj_fine
+    L_fine_st, up_fine, du_fine, vq_fine, tau_wall_all_ufl_fine, BCs_adj_fine
 )
 
 print("Solving fine-space adjoint problem")
 lmbda_fine_ = problem_adj_fine.solve()
+
+
+# Get error estimate by weighting the adjoint with the residual
+dJ_est = action(L_fine_st, lmbda_fine_)
+dJ_est_compiled = form(dJ_est)
+dJ_eval_list = mesh.comm.gather(assemble_scalar(dJ_est_compiled), root=0)
+
+tau_wall_eval_list_bot = mesh.comm.gather(assemble_scalar(tau_wall_all), root=0)
+
+if rank == 0:
+    tau_wall_eval = sum(tau_wall_eval_list_bot)
+    dJ_eval = sum(dJ_eval_list)
+    print("The wall shear stress is", tau_wall_eval)
+    print("The error estimate is", dJ_eval)
+
+
+# Form an adaptive indicator via delta adjoint weighted residual
+dlmbda_fine_ = Function(W_fine)
+dlmbda_fine_.x.array[:] = lmbda_fine_.x.array[:] - lmbda_coarse_on_fine_.x.array[:]
+
+const_DG_el = element("DG", mesh.basix_cell(), 0)  # Constant DG space
+const_DG = functionspace(mesh, const_DG_el)
+w = TestFunction(const_DG)
+
+eta_compile = form(replace(L_fine_st, {vq_fine: w * dlmbda_fine_}))
+eta_vals = assemble_vector(eta_compile)
+eta_vals.scatter_reverse(la.InsertMode.add)
+
+cell_dofs = const_DG.dofmap.list[:ncells_rank, 0]
+adapt_indicator = np.abs(eta_vals.array[cell_dofs])
+
+
+# Concatenate all the cells together and figure out adaptation threshold
+all_eta = np.concatenate(comm.allgather(adapt_indicator))
+eta_threshold = np.percentile(all_eta, (1.0 - adapt_ff) * 100)
+
+# Find cells to adapt
+cells_adapt = np.where(adapt_indicator >= eta_threshold)[0].astype(np.int32)
+
+########### Adapt the mesh
+mesh.topology.create_entities(1)
+local_edges = compute_incident_entities(
+    mesh.topology, cells_adapt, mesh.topology.dim, 1
+)
+refined_mesh, pcell, pfacet = refine(
+    mesh, local_edges, partitioner=None, option=RefinementOption.parent_cell_and_facet
+)
+refined_mesh.topology.create_connectivity(
+    refined_mesh.topology.dim, refined_mesh.topology.dim - 1
+)
+fd = transfer_meshtag(fd, refined_mesh, pcell, pfacet)
+refined_mesh.topology.create_connectivity(
+    refined_mesh.topology.dim - 1, refined_mesh.topology.dim
+)
+
 
 ########### Write fields
 folder = Path("./tmp")
