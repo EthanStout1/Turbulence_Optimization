@@ -767,26 +767,27 @@ for adapt_it_curr in range(adapt_it):
 
         # Set mesh
         mesh = refined_mesh
+        up_old = up
 
     ########### Write fields
     folder = Path("./tmp")
     folder.mkdir(exist_ok=True, parents=True)
     vtx_u = VTXWriter(
         mesh.comm,
-        folder / ("Velocity" + "_.bp"),
+        folder / ("Velocity_" + f"{adapt_it_curr}_.bp"),
         [u_],
         engine="BP4",
     )
     vtx_p = VTXWriter(
         mesh.comm,
-        folder / ("Pressure" + "_.bp"),
+        folder / ("Pressure" + f"{adapt_it_curr}" + "_.bp"),
         [p_],
         engine="BP4",
     )
 
     vtx_nu = VTXWriter(
         mesh.comm,
-        folder / ("Working_Viscosity" + "_.bp"),
+        folder / ("Working_Viscosity" + f"{adapt_it_curr}" + "_.bp"),
         [nt_],
         engine="BP4",
     )
@@ -815,20 +816,20 @@ for adapt_it_curr in range(adapt_it):
 
     vtx_adj_u = VTXWriter(
         mesh.comm,
-        folder / ("Adjoint_Velocity" + "_.bp"),
+        folder / ("Adjoint_Velocity" + f"{adapt_it_curr}" + "_.bp"),
         [u_adj_],
         engine="BP4",
     )
     vtx_adj_p = VTXWriter(
         mesh.comm,
-        folder / ("Adjoint_Pressure" + "_.bp"),
+        folder / ("Adjoint_Pressure" + f"{adapt_it_curr}" + "_.bp"),
         [p_adj_],
         engine="BP4",
     )
 
     vtx_adj_nu = VTXWriter(
         mesh.comm,
-        folder / ("Adjoint_Working_Viscosity" + "_.bp"),
+        folder / ("Adjoint_Working_Viscosity" + f"{adapt_it_curr}" + "_.bp"),
         [nt_adj_],
         engine="BP4",
     )
@@ -845,20 +846,20 @@ for adapt_it_curr in range(adapt_it):
 
     vtx_adj_u_fine = VTXWriter(
         mesh.comm,
-        folder / ("Adjoint_Velocity_fine" + "_.bp"),
+        folder / ("Adjoint_Velocity_fine" + f"{adapt_it_curr}" + "_.bp"),
         [u_adj_fine_],
         engine="BP4",
     )
     vtx_adj_p_fine = VTXWriter(
         mesh.comm,
-        folder / ("Adjoint_Pressure_fine" + "_.bp"),
+        folder / ("Adjoint_Pressure_fine" + f"{adapt_it_curr}" + "_.bp"),
         [p_adj_fine_],
         engine="BP4",
     )
 
     vtx_adj_nu_fine = VTXWriter(
         mesh.comm,
-        folder / ("Adjoint_Working_Viscosity_fine" + "_.bp"),
+        folder / ("Adjoint_Working_Viscosity_fine" + f"{adapt_it_curr}" + "_.bp"),
         [nt_adj_fine_],
         engine="BP4",
     )
