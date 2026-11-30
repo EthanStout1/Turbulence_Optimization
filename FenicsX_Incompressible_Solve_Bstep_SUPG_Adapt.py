@@ -39,6 +39,7 @@ from dolfinx.fem import (
     form,
     assemble_scalar,
     assemble_vector,
+    create_interpolation_data,
 )
 
 from dolfinx.fem.petsc import LinearProblem, NonlinearProblem
@@ -376,10 +377,10 @@ nu_t_wall = 0.0  # Wall eddy viscosity
 nu_t_ff = 3 * nu_ref  # Wall eddy viscosity in the farfield
 
 ################# Pseudo Time-Stepping Parameters
-dt0 = 1e-3  # Initial time step
+dt0 = 10  # Initial time step
 dt_min = 1e-7  # Minimum dt to tolerate before killing the sim
 dt_max = 1e20  # Max time step
-dt_min_exit = 1e4  # Minimum dt to hit before you can exit time loop
+dt_min_exit = 1e3  # Minimum dt to hit before you can exit time loop
 dt_increase_fac = 2.0  # How much to increase time step if going well
 dt_decrease_fac = 5.0  # How much to decrease time step if failed to converge
 max_ts = 150  # Maximum number of time steps
@@ -393,18 +394,18 @@ mu_1 = 1e-4  # Backtracking line search fac
 
 ################# Adaptation parameters
 adapt_ff = 0.1  # Fixed fraction for mesh adaptation
-adapt_it = 10  # Number of adaptation iterations
+adapt_it = 12  # Number of adaptation iterations
 
 ################# Read in Mesh
 with XDMFFile(
-    MPI.COMM_WORLD, "make_bstep_mesh/moin_backwards_step_fine_test.xdmf", "r"
+    MPI.COMM_WORLD, "make_bstep_mesh/moin_backwards_step_coarse.xdmf", "r"
 ) as xdmf:
     mesh = xdmf.read_mesh(name="Grid", ghost_mode=GhostMode.none)
     cd = xdmf.read_meshtags(mesh, name="Grid")
 mesh.topology.create_connectivity(mesh.topology.dim, mesh.topology.dim - 1)
 
 with XDMFFile(
-    MPI.COMM_WORLD, "make_bstep_mesh/moin_backwards_step_fine_test_facets.xdmf", "r"
+    MPI.COMM_WORLD, "make_bstep_mesh/moin_backwards_step_coarse_facets.xdmf", "r"
 ) as xdmf:
     fd = xdmf.read_meshtags(mesh, name="Grid")
 mesh.topology.create_connectivity(mesh.topology.dim - 1, mesh.topology.dim)
@@ -472,19 +473,58 @@ for adapt_it_curr in range(adapt_it):
 
     ################# Define Function Spaces
     V_sub, V_map = W.sub(0).collapse()
+    P_sub, P_map = W.sub(1).collapse()
     D_sub, D_map = W.sub(2).collapse()
 
     u_1 = Function(V_sub)
+    p_1 = Function(P_sub)
     nt_1 = Function(D_sub)
 
     ################# Define Initial conditions
-    u_1.interpolate(
-        lambda x: np.stack((np.full(x.shape[1], vel_in), np.zeros(x.shape[1])))
-    )
-    nt_1.interpolate(lambda x: np.full(x.shape[1], 3 * nu_ref))
+    # If no initial guess
+    if adapt_it_curr == 0:
+        u_1.interpolate(
+            lambda x: np.stack((np.full(x.shape[1], vel_in), np.zeros(x.shape[1])))
+        )
+        nt_1.interpolate(lambda x: np.full(x.shape[1], 3 * nu_ref))
 
-    up.sub(0).interpolate(u_1)
-    up.sub(2).interpolate(nt_1)
+        up.sub(0).interpolate(u_1)
+        up.sub(2).interpolate(nt_1)
+
+    # Use initial guess from previous iteration
+    else:
+        padding = 1e-14
+        fine_mesh_cell_map = mesh.topology.index_map(mesh.topology.dim)
+        num_cells_on_proc = (
+            fine_mesh_cell_map.size_local + fine_mesh_cell_map.num_ghosts
+        )
+        cells = np.arange(num_cells_on_proc, dtype=np.int32)
+
+        # Velocity
+        interpolation_data_u = create_interpolation_data(
+            V_sub, u_old.function_space, cells, padding=1e-14
+        )
+
+        u_1.interpolate_nonmatching(u_old, cells, interpolation_data_u)
+        up.sub(0).interpolate(u_1)
+
+        # Pressure
+        interpolation_data_p = create_interpolation_data(
+            P_sub, p_old.function_space, cells, padding=1e-14
+        )
+
+        p_1.interpolate_nonmatching(p_old, cells, interpolation_data_p)
+        up.sub(1).interpolate(p_1)
+
+        # Working viscosity
+        interpolation_data_nt = create_interpolation_data(
+            D_sub, nt_old.function_space, cells, padding=1e-14
+        )
+
+        nt_1.interpolate_nonmatching(nt_old, cells, interpolation_data_nt)
+        up.sub(2).interpolate(nt_1)
+
+    # Send ghost to adjacent elements
     up.x.scatter_forward()
 
     ################ Define Primitive Boundary Conditions
@@ -769,7 +809,10 @@ for adapt_it_curr in range(adapt_it):
 
         # Set mesh
         mesh = refined_mesh
-        up_old = up
+        u_old = up.sub(0).collapse()
+        p_old = up.sub(1).collapse()
+        nt_old = up.sub(2).collapse()
+        V_old = V_map
 
     ########### Write fields
     folder = Path("./tmp")
