@@ -727,7 +727,7 @@ for adapt_it_curr in range(adapt_it):
     d_test_fine = TestFunction(D_fine)
 
     BCs_d_fine = get_dist_BCs(mesh, D_fine, ID_Wall_other, ID_Wall_bot, fdim, fd)
-    d_fine_ = solve_dist(mesh, d, d_test, dx, BCs_d)
+    d_fine_ = solve_dist(mesh, d_fine, d_test_fine, dx, BCs_d_fine)
 
     # Form fine space residual
     L_fine_st, _ = form_residual(
