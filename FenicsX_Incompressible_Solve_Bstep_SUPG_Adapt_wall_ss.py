@@ -415,6 +415,7 @@ fdim = tdim - 1
 
 
 for adapt_it_curr in range(adapt_it):
+    print(f"Starting adaptation iteration: {adapt_it_curr}")
     ds = Measure(
         "ds", domain=mesh, subdomain_data=fd, metadata={"quadrature_degree": 6}
     )
@@ -912,6 +913,19 @@ for adapt_it_curr in range(adapt_it):
     vtx_adj_u_fine.write(0.0)
     vtx_adj_p_fine.write(0.0)
     vtx_adj_nu_fine.write(0.0)
+
+    # Save the mesh
+    with XDMFFile(
+        refined_mesh.comm, folder / f"refined_mesh_{adapt_it_curr}.xdmf", "w"
+    ) as xdmf:
+        xdmf.write_mesh(refined_mesh)
+
+    with XDMFFile(
+        refined_mesh.comm, folder / f"refined_mesh_{adapt_it_curr}_facets.xdmf", "w"
+    ) as xdmf:
+        xdmf.write_mesh(refined_mesh)
+        fd.name = "facets"
+        xdmf.write_meshtags(fd, refined_mesh.geometry)
 
 
 quit()

@@ -84,15 +84,23 @@ mu_1 = 1e-4  # Backtracking line search fac
 
 
 ################# Read in Mesh
-with XDMFFile(MPI.COMM_WORLD, "make_bstep_mesh/moin_backwards_step.xdmf", "r") as xdmf:
-    mesh = xdmf.read_mesh(name="Grid")
-    cd = xdmf.read_meshtags(mesh, name="Grid")
+# with XDMFFile(MPI.COMM_WORLD, "make_bstep_mesh/moin_backwards_step.xdmf", "r") as xdmf:
+#    mesh = xdmf.read_mesh(name="Grid")
+#    cd = xdmf.read_meshtags(mesh, name="Grid")
+# mesh.topology.create_connectivity(mesh.topology.dim, mesh.topology.dim - 1)
+#
+# with XDMFFile(
+#    MPI.COMM_WORLD, "make_bstep_mesh/moin_backwards_step_facets.xdmf", "r"
+# ) as xdmf:
+#    fd = xdmf.read_meshtags(mesh, name="Grid")
+# mesh.topology.create_connectivity(mesh.topology.dim - 1, mesh.topology.dim)
+
+with XDMFFile(MPI.COMM_WORLD, "tmp/refined_mesh_5.xdmf", "r") as xdmf:
+    mesh = xdmf.read_mesh(name="mesh")
 mesh.topology.create_connectivity(mesh.topology.dim, mesh.topology.dim - 1)
 
-with XDMFFile(
-    MPI.COMM_WORLD, "make_bstep_mesh/moin_backwards_step_facets.xdmf", "r"
-) as xdmf:
-    fd = xdmf.read_meshtags(mesh, name="Grid")
+with XDMFFile(MPI.COMM_WORLD, "tmp/refined_mesh_5_facets.xdmf", "r") as xdmf:
+    fd = xdmf.read_meshtags(mesh, name="facets")
 mesh.topology.create_connectivity(mesh.topology.dim - 1, mesh.topology.dim)
 
 tdim = mesh.topology.dim
